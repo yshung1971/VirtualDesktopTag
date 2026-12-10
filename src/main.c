@@ -33,8 +33,13 @@
 
 #define OVERLAY_ANIMATION_TIMER_ID 1
 #define OVERLAY_HIDE_TIMER_ID 2
-#define OVERLAY_FADE_STEP 24
-#define OVERLAY_ALPHA 190
+#define OVERLAY_ANIMATION_INTERVAL_MS 16
+#define OVERLAY_FADE_DURATION_MS 350
+#define OVERLAY_TRANSLUCENT_ALPHA 102
+#define OVERLAY_CORNER_RADIUS 18
+#define PERMANENT_OVERLAY_SIZE 60
+#define PERMANENT_OVERLAY_MARGIN 10
+#define PERMANENT_OVERLAY_CORNER_RADIUS 12
 #define DESKTOP_NAME_CHARS 256
 #define MAX_DESKTOP_IDS 64
 #define MAX_OVERLAY_WINDOWS 16
@@ -65,6 +70,8 @@ typedef struct {
     int fading_out;
     BOOL animated;
     BOOL permanent;
+    DWORD animation_started_at;
+    int animation_start_alpha;
 } OverlayWindow;
 
 static AppSettings g_settings = {
@@ -76,7 +83,8 @@ static AppSettings g_settings = {
 static HINSTANCE g_instance;
 static HICON g_app_icon;
 static HWND g_hwnd;
-static OverlayWindow g_overlays[MAX_OVERLAY_WINDOWS];
+static OverlayWindow g_switch_overlays[MAX_OVERLAY_WINDOWS];
+static OverlayWindow g_permanent_overlays[MAX_OVERLAY_WINDOWS];
 static NOTIFYICONDATAW g_nid;
 static HICON g_icon;
 static HMENU g_menu;
@@ -606,10 +614,8 @@ static void set_overlay_alpha(OverlayWindow *overlay, int alpha)
     SetLayeredWindowAttributes(overlay->hwnd, 0, (BYTE)alpha, LWA_ALPHA);
 }
 
-static BOOL ensure_overlay_window(int index)
+static BOOL ensure_overlay_window(OverlayWindow *overlay)
 {
-    OverlayWindow *overlay = &g_overlays[index];
-
     if (overlay->hwnd) {
         return TRUE;
     }
@@ -623,14 +629,13 @@ static BOOL ensure_overlay_window(int index)
         return FALSE;
     }
 
-    SetWindowLongPtrW(overlay->hwnd, GWLP_USERDATA, (LONG_PTR)index);
+    SetWindowLongPtrW(overlay->hwnd, GWLP_USERDATA, (LONG_PTR)overlay);
     set_overlay_alpha(overlay, 0);
     return TRUE;
 }
 
-static void hide_overlay_window(int index)
+static void hide_overlay_window(OverlayWindow *overlay)
 {
-    OverlayWindow *overlay = &g_overlays[index];
     if (!overlay->hwnd) {
         return;
     }
@@ -641,34 +646,73 @@ static void hide_overlay_window(int index)
     ShowWindow(overlay->hwnd, SW_HIDE);
 }
 
-static void hide_unused_overlays(int used_count)
+static void hide_overlay_windows(OverlayWindow *overlays, int used_count)
 {
     int i;
     for (i = used_count; i < MAX_OVERLAY_WINDOWS; ++i) {
-        hide_overlay_window(i);
+        hide_overlay_window(&overlays[i]);
     }
 }
 
-static void show_overlay_window(int index, const RECT *monitor,
+static void set_overlay_window_region(HWND hwnd, int width, int height,
+                                      BOOL permanent)
+{
+    int radius = permanent
+        ? PERMANENT_OVERLAY_CORNER_RADIUS
+        : OVERLAY_CORNER_RADIUS;
+    HRGN region = CreateRoundRectRgn(0, 0, width + 1, height + 1,
+                                     radius, radius);
+
+    if (!region) {
+        return;
+    }
+    if (!SetWindowRgn(hwnd, region, TRUE)) {
+        DeleteObject(region);
+    }
+}
+
+static void start_overlay_fade(OverlayWindow *overlay, int target_alpha)
+{
+    if (overlay->alpha == target_alpha) {
+        set_overlay_alpha(overlay, target_alpha);
+        return;
+    }
+
+    overlay->animation_start_alpha = overlay->alpha;
+    overlay->target_alpha = target_alpha;
+    overlay->animation_started_at = GetTickCount();
+    SetTimer(overlay->hwnd, OVERLAY_ANIMATION_TIMER_ID,
+             OVERLAY_ANIMATION_INTERVAL_MS, NULL);
+}
+
+static void show_overlay_window(OverlayWindow *overlay, const RECT *monitor,
                                 BOOL permanent, BOOL animate,
                                 BOOL translucent)
 {
-    OverlayWindow *overlay = &g_overlays[index];
     int width;
     int height;
     int left;
     int top;
     int target_alpha;
+    BOOL was_visible;
 
-    if (!ensure_overlay_window(index)) {
+    was_visible = overlay->hwnd && IsWindowVisible(overlay->hwnd);
+    if (!ensure_overlay_window(overlay)) {
         return;
     }
 
-    width = (monitor->right - monitor->left) / 6;
-    height = (monitor->bottom - monitor->top) / 6;
-    left = monitor->left + ((monitor->right - monitor->left) - width) / 2;
-    top = monitor->top + ((monitor->bottom - monitor->top) - height) / 2;
-    target_alpha = translucent ? OVERLAY_ALPHA : 255;
+    if (permanent) {
+        width = PERMANENT_OVERLAY_SIZE;
+        height = PERMANENT_OVERLAY_SIZE;
+        left = monitor->left + PERMANENT_OVERLAY_MARGIN;
+        top = monitor->top + PERMANENT_OVERLAY_MARGIN;
+    } else {
+        width = (monitor->right - monitor->left) / 6;
+        height = (monitor->bottom - monitor->top) / 6;
+        left = monitor->left + ((monitor->right - monitor->left) - width) / 2;
+        top = monitor->top + ((monitor->bottom - monitor->top) - height) / 2;
+    }
+    target_alpha = translucent ? OVERLAY_TRANSLUCENT_ALPHA : 255;
 
     KillTimer(overlay->hwnd, OVERLAY_ANIMATION_TIMER_ID);
     KillTimer(overlay->hwnd, OVERLAY_HIDE_TIMER_ID);
@@ -679,20 +723,27 @@ static void show_overlay_window(int index, const RECT *monitor,
 
     SetWindowPos(overlay->hwnd, HWND_TOPMOST, left, top, width, height,
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    set_overlay_window_region(overlay->hwnd, width, height, permanent);
     InvalidateRect(overlay->hwnd, NULL, TRUE);
     UpdateWindow(overlay->hwnd);
 
-    if (animate) {
+    if (animate && (!permanent || !was_visible)) {
         set_overlay_alpha(overlay, 0);
-        SetTimer(overlay->hwnd, OVERLAY_ANIMATION_TIMER_ID, 16, NULL);
+        start_overlay_fade(overlay, target_alpha);
+    } else if (animate) {
+        start_overlay_fade(overlay, target_alpha);
     } else {
         set_overlay_alpha(overlay, target_alpha);
     }
 
     if (!permanent) {
         int visible_ms = g_settings.overlay_duration_ms;
-        if (animate && visible_ms > 200) {
-            visible_ms -= 150;
+        if (animate) {
+            if (visible_ms > OVERLAY_FADE_DURATION_MS * 2) {
+                visible_ms -= OVERLAY_FADE_DURATION_MS;
+            } else {
+                visible_ms = OVERLAY_FADE_DURATION_MS;
+            }
         }
         SetTimer(overlay->hwnd, OVERLAY_HIDE_TIMER_ID, (UINT)visible_ms, NULL);
     }
@@ -701,7 +752,8 @@ static void show_overlay_window(int index, const RECT *monitor,
 static LRESULT CALLBACK overlay_proc(HWND hwnd, UINT message,
                                      WPARAM wparam, LPARAM lparam)
 {
-    int index = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    OverlayWindow *overlay =
+        (OverlayWindow *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
     switch (message) {
     case WM_ERASEBKGND:
@@ -715,20 +767,40 @@ static LRESULT CALLBACK overlay_proc(HWND hwnd, UINT message,
         HBRUSH background;
         HFONT font;
         HGDIOBJ old_font;
+        WCHAR number[12];
+        const WCHAR *text;
         int height;
         int font_height;
 
         GetClientRect(hwnd, &rect);
-        background = CreateSolidBrush(RGB(18, 21, 28));
+        background = CreateSolidBrush(overlay && overlay->permanent
+                                          ? GetSysColor(COLOR_HIGHLIGHT)
+                                          : RGB(18, 21, 28));
         FillRect(dc, &rect, background);
         DeleteObject(background);
 
         height = rect.bottom - rect.top;
-        font_height = height / 4;
-        if (font_height < 20) {
-            font_height = 20;
-        } else if (font_height > 96) {
-            font_height = 96;
+        if (overlay && overlay->permanent) {
+            if (g_desktop_number > 0) {
+                wsprintfW(number, L"%d", g_desktop_number);
+            } else {
+                wsprintfW(number, L"?");
+            }
+            text = number;
+            font_height = height * 3 / 5;
+            if (font_height < 24) {
+                font_height = 24;
+            } else if (font_height > 64) {
+                font_height = 64;
+            }
+        } else {
+            text = g_desktop_name;
+            font_height = height / 4;
+            if (font_height < 20) {
+                font_height = 20;
+            } else if (font_height > 96) {
+                font_height = 96;
+            }
         }
         font = CreateFontW(
             -font_height, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
@@ -736,16 +808,25 @@ static LRESULT CALLBACK overlay_proc(HWND hwnd, UINT message,
             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         old_font = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(255, 255, 255));
+        SetTextColor(dc, overlay && overlay->permanent
+                         ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                         : RGB(255, 255, 255));
 
-        text_rect = rect;
-        text_rect.left += (rect.right - rect.left) / 12;
-        text_rect.right -= (rect.right - rect.left) / 12;
-        text_rect.top += (rect.bottom - rect.top) / 8;
-        text_rect.bottom -= (rect.bottom - rect.top) / 8;
-        DrawTextW(dc, g_desktop_name, -1, &text_rect,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE |
-                  DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (overlay && overlay->permanent) {
+            text_rect = rect;
+            ++text_rect.left;
+            DrawTextW(dc, text, -1, &text_rect,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        } else {
+            text_rect = rect;
+            text_rect.left += (rect.right - rect.left) / 12;
+            text_rect.right -= (rect.right - rect.left) / 12;
+            text_rect.top += (rect.bottom - rect.top) / 8;
+            text_rect.bottom -= (rect.bottom - rect.top) / 8;
+            DrawTextW(dc, text, -1, &text_rect,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE |
+                      DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
 
         SelectObject(dc, old_font);
         DeleteObject(font);
@@ -754,34 +835,27 @@ static LRESULT CALLBACK overlay_proc(HWND hwnd, UINT message,
     }
 
     case WM_TIMER:
-        if (index >= 0 && index < MAX_OVERLAY_WINDOWS) {
-            OverlayWindow *overlay = &g_overlays[index];
+        if (overlay) {
             if (wparam == OVERLAY_ANIMATION_TIMER_ID) {
-                if (overlay->fading_out) {
-                    int next_alpha = overlay->alpha - OVERLAY_FADE_STEP;
-                    if (next_alpha < 0) {
-                        next_alpha = 0;
-                    }
-                    set_overlay_alpha(overlay, next_alpha);
-                    if (next_alpha == 0) {
-                        KillTimer(hwnd, OVERLAY_ANIMATION_TIMER_ID);
+                DWORD elapsed = GetTickCount() - overlay->animation_started_at;
+                if (elapsed >= OVERLAY_FADE_DURATION_MS) {
+                    set_overlay_alpha(overlay, overlay->target_alpha);
+                    KillTimer(hwnd, OVERLAY_ANIMATION_TIMER_ID);
+                    if (overlay->fading_out) {
                         overlay->fading_out = FALSE;
                         ShowWindow(hwnd, SW_HIDE);
                     }
                 } else {
-                    set_overlay_alpha(
-                        overlay, overlay->alpha + OVERLAY_FADE_STEP);
-                    if (overlay->alpha >= overlay->target_alpha) {
-                        set_overlay_alpha(overlay, overlay->target_alpha);
-                        KillTimer(hwnd, OVERLAY_ANIMATION_TIMER_ID);
-                    }
+                    int alpha = overlay->animation_start_alpha +
+                        ((overlay->target_alpha - overlay->animation_start_alpha) *
+                         (int)elapsed) / OVERLAY_FADE_DURATION_MS;
+                    set_overlay_alpha(overlay, alpha);
                 }
             } else if (wparam == OVERLAY_HIDE_TIMER_ID) {
                 KillTimer(hwnd, OVERLAY_HIDE_TIMER_ID);
                 if (overlay->animated) {
                     overlay->fading_out = TRUE;
-                    overlay->target_alpha = 0;
-                    SetTimer(hwnd, OVERLAY_ANIMATION_TIMER_ID, 16, NULL);
+                    start_overlay_fade(overlay, 0);
                 } else {
                     ShowWindow(hwnd, SW_HIDE);
                 }
@@ -796,41 +870,54 @@ static LRESULT CALLBACK overlay_proc(HWND hwnd, UINT message,
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-static void show_desktop_overlay(void)
+static void show_switch_overlays(void)
 {
     MonitorRects monitors;
-    BOOL permanent = g_settings.permanent_enabled;
-    BOOL all_monitors;
-    BOOL animate;
-    BOOL translucent;
     int i;
 
-    if (!permanent && !g_settings.overlay_enabled) {
-        hide_unused_overlays(0);
+    if (!g_settings.overlay_enabled) {
+        hide_overlay_windows(g_switch_overlays, 0);
         return;
     }
 
-    all_monitors = permanent
-        ? g_settings.permanent_all_monitors
-        : g_settings.overlay_all_monitors;
-    animate = permanent
-        ? g_settings.permanent_animate
-        : g_settings.overlay_animate;
-    translucent = permanent
-        ? g_settings.permanent_translucent
-        : g_settings.overlay_translucent;
-    collect_monitors(&monitors, all_monitors);
-
+    collect_monitors(&monitors, g_settings.overlay_all_monitors);
     for (i = 0; i < monitors.count; ++i) {
-        show_overlay_window(i, &monitors.rects[i],
-                            permanent, animate, translucent);
+        show_overlay_window(&g_switch_overlays[i], &monitors.rects[i], FALSE,
+                            g_settings.overlay_animate,
+                            g_settings.overlay_translucent);
     }
-    hide_unused_overlays(monitors.count);
+    hide_overlay_windows(g_switch_overlays, monitors.count);
+}
+
+static void show_permanent_overlays(void)
+{
+    MonitorRects monitors;
+    int i;
+
+    if (!g_settings.permanent_enabled) {
+        hide_overlay_windows(g_permanent_overlays, 0);
+        return;
+    }
+
+    collect_monitors(&monitors, g_settings.permanent_all_monitors);
+    for (i = 0; i < monitors.count; ++i) {
+        show_overlay_window(&g_permanent_overlays[i], &monitors.rects[i], TRUE,
+                            g_settings.permanent_animate,
+                            g_settings.permanent_translucent);
+    }
+    hide_overlay_windows(g_permanent_overlays, monitors.count);
+}
+
+static void show_desktop_overlays(void)
+{
+    show_permanent_overlays();
+    show_switch_overlays();
 }
 
 static void hide_all_overlays(void)
 {
-    hide_unused_overlays(0);
+    hide_overlay_windows(g_switch_overlays, 0);
+    hide_overlay_windows(g_permanent_overlays, 0);
 }
 
 static DWORD WINAPI desktop_monitor_thread(LPVOID parameter)
@@ -1034,7 +1121,7 @@ static BOOL apply_settings_dialog(HWND dialog)
 
     hide_all_overlays();
     if (g_settings.permanent_enabled) {
-        show_desktop_overlay();
+        show_permanent_overlays();
     }
     return TRUE;
 }
@@ -1236,7 +1323,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message,
 
     case WM_DESKTOPS_CHANGED:
         refresh_and_update_tray();
-        show_desktop_overlay();
+        show_desktop_overlays();
         return 0;
 
     case WM_TRAY_ICON:
@@ -1273,7 +1360,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message,
 
     case WM_DISPLAYCHANGE:
         if (g_settings.permanent_enabled) {
-            show_desktop_overlay();
+            show_permanent_overlays();
         }
         return 0;
 
@@ -1365,7 +1452,7 @@ static int run_application(HINSTANCE instance)
     }
 
     if (g_settings.permanent_enabled) {
-        show_desktop_overlay();
+        show_permanent_overlays();
     }
 
     while (GetMessageW(&message, NULL, 0, 0) > 0) {

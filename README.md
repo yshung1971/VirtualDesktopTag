@@ -15,6 +15,11 @@ virtual desktop 由左至右的編號。
   `1/6` 寬與 `1/6` 高。
 - 支援切換 overlay 與 permanent overlay。
 - 可調整顯示時間、淡入淡出、透明度與多螢幕顯示。
+- 淡入與淡出各使用 `350 ms` 時間曲線。
+- 半透明模式使用 40% opacity。
+- 所有 overlay 顯示區皆為圓角。
+- Permanent overlay 是左上角的 `60 × 60 px` VD 編號方塊，距螢幕邊緣
+  `10 px`。
 - 可選擇是否隨 Windows 啟動。
 - Settings 提供 `Save`、`Apply` 與 `Cancel`。
 - 執行檔、Settings 與 About 共用同一個多尺寸 app icon。

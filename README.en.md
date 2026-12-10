@@ -18,6 +18,11 @@ the current virtual desktop number, counted from left to right.
   current screen width and height.
 - Supports both switch overlays and a permanent overlay.
 - Configurable duration, fade animation, transparency, and all-monitor mode.
+- Fade-in and fade-out each use a 350 ms timing curve.
+- Translucent mode uses 40% opacity.
+- All overlay panels have rounded corners.
+- The permanent overlay is a 60 x 60 px desktop-number panel at the
+  top-left corner, 10 px from each screen edge.
 - Optional startup with Windows.
 - Settings provides `Save`, `Apply`, and `Cancel`.
 - The executable, Settings, and About dialogs share the same multi-size app
