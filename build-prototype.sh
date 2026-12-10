@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+mkdir -p build dist
+
+zig_lib_dir="$(zig env | sed -n 's/.*"lib_dir": "\(.*\)",/\1/p')"
+
+zig rc \
+  /c65001 \
+  /:auto-includes gnu \
+  /:output-format coff \
+  /:target x86_64 \
+  /fo build/prototype-resources.o \
+  res/resources.rc
+
+zig cc \
+  --target=x86_64-windows-gnu \
+  -std=c11 \
+  -Os \
+  -s \
+  -isystem "$zig_lib_dir/libc/include/any-windows-any" \
+  -fno-builtin \
+  -fno-ident \
+  -fno-stack-protector \
+  -fno-asynchronous-unwind-tables \
+  -fno-unwind-tables \
+  -ffunction-sections \
+  -fdata-sections \
+  -nostdlib \
+  -Wl,--gc-sections \
+  -Wl,--subsystem,windows \
+  -Wl,--entry,wWinMainCRTStartup \
+  -o dist/LayoutPrototype.exe \
+  src/prototype.c \
+  build/prototype-resources.o \
+  -lkernel32 \
+  -luser32 \
+  -lgdi32 \
+  -lshell32 \
+  -ladvapi32 \
+  -lcomctl32
+
+printf 'Built dist/LayoutPrototype.exe (%s bytes)\n' \
+  "$(stat -c %s dist/LayoutPrototype.exe)"

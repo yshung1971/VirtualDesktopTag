@@ -1,0 +1,15 @@
+# Build outputs
+/build/
+/dist/
+
+# Local settings and logs
+*.ini
+*.log
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Windows metadata
+Desktop.ini
+Thumbs.db
