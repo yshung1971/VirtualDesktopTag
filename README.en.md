@@ -1,5 +1,7 @@
 # Virtual Desktop Tag
 
+[![Build Windows binary](https://github.com/yshung1971/VirtualDesktopTag/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/yshung1971/VirtualDesktopTag/actions/workflows/build.yml)
+
 [繁體中文](README.md) | English
 
 A lightweight Windows tray utility written in Pure C + Win32 that displays
@@ -52,6 +54,10 @@ dist/settings.ini
 
 `build/` and `dist/` contain local build products and are not committed to
 the Git repository.
+
+GitHub Actions builds the Windows x64 executable when `main` is updated or
+the workflow is dispatched manually. It uploads `VirtualDesktopTag.exe` as
+the `VirtualDesktopTag-windows-x64` artifact.
 
 ## Usage
 

@@ -1,5 +1,7 @@
 # Virtual Desktop Tag
 
+[![Build Windows binary](https://github.com/yshung1971/VirtualDesktopTag/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/yshung1971/VirtualDesktopTag/actions/workflows/build.yml)
+
 繁體中文 | [English](README.en.md)
 
 一個以 Pure C + Win32 製作的輕量 Windows tray 常駐程式，用來顯示目前
@@ -47,6 +49,10 @@ dist/settings.ini
 ```
 
 `build/` 與 `dist/` 都是本機建置產物，不納入 Git repository。
+
+GitHub Actions 會在 push 到 `main` 或手動 dispatch 時建置 Windows x64
+執行檔，並將 `VirtualDesktopTag.exe` 上傳為
+`VirtualDesktopTag-windows-x64` artifact。
 
 ## 使用方式
 
